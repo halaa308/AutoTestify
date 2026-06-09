@@ -330,7 +330,7 @@ namespace Persistance.Services
             var httpResponse = await _http.PostAsJsonAsync(
                 $"{_agentBaseUrl}/api/ia/pipeline",
                 pipelineRequest,
-                ct);
+                ct);   //c sharp appelle python via cette ligne, le reste du code est la gestion de la réponse et la persistance des résultats dans la base de données
 
             httpResponse.EnsureSuccessStatusCode();
 
@@ -343,7 +343,7 @@ namespace Persistance.Services
             var agent = await httpResponse.Content.ReadFromJsonAsync<AgentPipelineResponse>(
                 snakeOptions,
                 cancellationToken: ct)
-                ?? throw new InvalidOperationException("Empty response from IA Agent.");
+                ?? throw new InvalidOperationException("Empty response from IA Agent.");  // C# le lit et le convertit automatiquement en objet AgentPipelineResponse pour pouvoir utiliser agent.Statut, agent.Screenshots, etc.
 
             // ── Map to domain entities ──────────────────────────────────────────────
             var now = DateTime.UtcNow;
@@ -490,10 +490,13 @@ namespace Persistance.Services
             });
 
             return (agentPassed, durationMs);
-        }
+        }  // ajoute cette ligne dans la tabel de la bd 
 
         // ── DTOs for IA Agent response ─────────────────────────────────────────────
 
+
+
+ // ses  DTOs sont des moules qui disent à C# à quoi ressemble la réponse JSON de Python.
         private sealed class AgentPipelineResponse
         {
             [JsonPropertyName("test_id")]

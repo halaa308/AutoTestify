@@ -12,16 +12,16 @@ namespace Domain.Entities.Identity
 
         public string FullName => $"{FirstName} {LastName}";
 
-        public ICollection<UserRole> UserRoles { get; set; } = new List<UserRole>();
+        public ICollection<UserRole> UserRoles { get; set; } = new List<UserRole>();   //la liste des utilisateurs qui ont ce rôle, remplie par EF Core
 
         public string? RefreshToken { get; set; }
         public DateTime RefreshTokenExpiryTime { get; set; }
 
-        // 👇 Ajout pour forgot-password
+        //  forgot-password
         public string? PasswordResetToken { get; set; }
         public DateTime? PasswordResetTokenExpiry { get; set; }
 
-        // 👇 Email verification
+        // Email verification
         public string? EmailVerificationToken { get; set; }
         public DateTime? EmailVerificationTokenExpiry { get; set; }
         public DateTime? EmailVerifiedAt { get; set; }

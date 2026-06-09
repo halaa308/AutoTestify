@@ -50,9 +50,16 @@ export class SidebarNavComponent {
     this.currentRoute = this.router.url;
 
     this.authService.currentUser$.subscribe((user) => {
-      const canViewAuditLogs = user ? this.authService.canViewAuditLogs() : true;
+      const canViewAuditLogs  = user ? this.authService.canViewAuditLogs()      : true;
+      const canCreateScenarios = user ? this.authService.canCreateScenarios()   : true;
+      const canRunTests        = user ? this.authService.canRunTests()           : true;
+      const canManageNlp       = user ? this.authService.canManageNlpMappings() : true;
+
       this.navItems = this.allNavItems.filter(item => {
-        if (item.route === '/audit-logs') return canViewAuditLogs;
+        if (item.route === '/audit-logs')          return canViewAuditLogs;
+        if (item.route === '/scenarios')           return canCreateScenarios;
+        if (item.route === '/test-suites')         return canRunTests;
+        if (item.route === '/nlp/action-mappings') return canManageNlp;
         return true;
       });
 

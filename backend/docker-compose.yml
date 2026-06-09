@@ -1,43 +1,57 @@
 services:
 
   postgres:
+    # Image officielle PostgreSQL version 16
     image: postgres:16
 
     environment:
+      # Nom de la base créée au démarrage
       POSTGRES_DB: TestAutomation_Db
+      # Identifiants lus depuis le fichier .env
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
 
     ports:
+      # Port standard PostgreSQL exposé sur l'hôte
       - "5432:5432"
     
     volumes:
+      # Persistance des données entre redémarrages du conteneur
       - postgres_data:/var/lib/postgresql/data
   
   api:
+    # Image de l'API lue depuis .env (ex: mon-registry/api:latest)
     image: ${API_IMAGE}
 
     depends_on:
+      # L'API démarre seulement après postgres
       - postgres
 
     environment:
-      ASPNETCORE_ENVIRONMENT: Development 
-      ASPNETCORE_URLS: http://+:5288 
+      # Mode d'exécution ASP.NET
+      ASPNETCORE_ENVIRONMENT: Development
+      # L'API écoute sur le port 5288 sur toutes les interfaces
+      ASPNETCORE_URLS: http://+:5288
      
-      
+      # Nom de service Docker utilisé comme hostname (réseau interne)
       DataConnection__Hostname: postgres
-
+      # Même base que celle créée dans le service postgres
       DataConnection__Database: TestAutomation_Db
+      # Identifiants partagés avec le service postgres via .env
       DataConnection__Username: ${POSTGRES_USER}
       DataConnection__Password: ${POSTGRES_PASSWORD}
 
+      # Clé secrète pour signer les tokens JWT
       Jwt__Key: ${JWT_KEY}
+      # Identifiant de l'émetteur du token
       Jwt__Issuer: TestApi
+      # Public autorisé à utiliser le token
       Jwt__Audience: TestApiUsers
 
     ports:
+      # Port de l'API accessible depuis l'hôte
       - "5288:5288"
 
 volumes:
-  postgres_data: 
-
+  # Volume nommé géré par Docker — survit aux arrêts du conteneur
+  postgres_data:

@@ -12,17 +12,24 @@ services:
 
   # ── PostgreSQL ────────────────────────────────────────────────────────────
   postgres:
+    # Image officielle PostgreSQL légère (alpine)
     image: postgres:16-alpine
+    # Redémarre automatiquement sauf si arrêté manuellement
     restart: unless-stopped
     environment:
+      # Valeur par défaut si la variable .env est absente
       POSTGRES_DB:       ${POSTGRES_DB:-TestAutomation_Db}
       POSTGRES_USER:     ${POSTGRES_USER:-postgres}
+      # Obligatoire — doit être défini dans .env
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     ports:
+      # 5433 côté hôte pour éviter un conflit avec un postgres local
       - "5433:5432"
     volumes:
+      # Données persistées entre redémarrages
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
+      # Les autres services attendent ce check avant de démarrer
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-TestAutomation_Db}"]
       interval: 10s
       timeout: 5s
@@ -31,31 +38,34 @@ services:
   # ── Backend (.NET 8 API) ──────────────────────────────────────────────────
   api:
     build:
+      # Contexte de build pointant vers le dossier backend
       context: ./backend
       dockerfile: API/Dockerfile
     restart: unless-stopped
     depends_on:
       postgres:
+        # Attend que postgres soit healthy avant de démarrer
         condition: service_healthy
     environment:
-      ASPNETCORE_ENVIRONMENT:   Production
+      ASPNETCORE_ENVIRONMENT:   Production   // car je deploies ue app avec tous ces serviuces , ce n est plus un env de dev local , elle tourne comme elle etait en prod 
+      # L'API écoute sur le port 5288 sur toutes les interfaces
       ASPNETCORE_URLS:          http://+:5288
 
-      # Database
+      # Hostname résolu via le réseau interne Docker
       DataConnection__Hostname: postgres
       DataConnection__Database: ${POSTGRES_DB:-TestAutomation_Db}
       DataConnection__Username: ${POSTGRES_USER:-postgres}
       DataConnection__Password: ${POSTGRES_PASSWORD}
 
-      # JWT (must be at least 32 characters)
+      # Clé JWT — minimum 32 caractères
       Jwt__Key:      ${JWT_KEY}
       Jwt__Issuer:   TestApi
       Jwt__Audience: TestApiUsers
 
-      # IA Agent (internal Docker network name)
+      # URL interne de l'agent IA — jamais exposée au navigateur
       IAAgent__BaseUrl: http://ia-agent:8000
 
-      # Email (optional — leave blank to disable)
+      # Email — laisser vide pour désactiver
       EmailSettings__SmtpHost:        ${SMTP_HOST:-smtp.gmail.com}
       EmailSettings__SmtpPort:        ${SMTP_PORT:-587}
       EmailSettings__SenderEmail:     ${SMTP_EMAIL:-}
@@ -63,7 +73,7 @@ services:
       EmailSettings__Password:        ${SMTP_PASSWORD:-}
       EmailSettings__FrontendBaseUrl: http://localhost
 
-      # OAuth (optional)
+      # OAuth Google / GitHub — laisser vide pour désactiver
       OAuth__Google__ClientId:     ${GOOGLE_CLIENT_ID:-}
       OAuth__Google__ClientSecret: ${GOOGLE_CLIENT_SECRET:-}
       OAuth__Github__ClientId:     ${GITHUB_CLIENT_ID:-}
@@ -79,15 +89,18 @@ services:
     restart: unless-stopped
     environment:
       DEBUG:        "false"
+      # URL de l'API pour les éventuels callbacks vers le backend
       BACKEND_URL:  "http://api:5288"
-      # X11 forwarding for Watch Run (headed browser visible on host screen).
-      # Run `xhost +local:docker` once on the host before `docker compose up`.
+      # Nécessaire pour le mode headed — lancer `xhost +local:docker` avant
       DISPLAY:      ${DISPLAY:-:0}
     volumes:
+      # Rapports HTML et screenshots générés par l'agent
       - ia_reports:/app/reports
+      # Données internes de l'agent
       - ia_data:/app/data
+      # Modèles ML persistés entre redémarrages
       - ia_models:/app/trained_models
-      # Mount host X11 socket so Playwright can open windows on the host display
+      # Socket X11 de l'hôte pour Playwright en mode headed
       - /tmp/.X11-unix:/tmp/.X11-unix:rw
     ports:
       - "8000:8000"
@@ -96,7 +109,8 @@ services:
       interval: 15s
       timeout: 5s
       retries: 5
-      start_period: 60s   # allow time for ML model warm-up on first start
+      # Délai pour le chargement des modèles ML au premier démarrage
+      start_period: 60s
 
   # ── Frontend (Angular → nginx) ────────────────────────────────────────────
   frontend:
@@ -105,13 +119,19 @@ services:
       dockerfile: Dockerfile
     restart: unless-stopped
     depends_on:
+      # Attend que l'API et l'agent soient démarrés
       - api
       - ia-agent
     ports:
+      # nginx sert le build Angular sur le port HTTP standard
       - "80:80"
 
 volumes:
+  # Données PostgreSQL
   postgres_data:
+  # Rapports et screenshots de l'agent IA
   ia_reports:
+  # Données internes de l'agent
   ia_data:
+  # Modèles ML entraînés
   ia_models:

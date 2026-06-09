@@ -1,19 +1,34 @@
+//Protéger les pages nécessitant une authentification.
+
+
+
 import { inject } from '@angular/core';
 import { CanActivateFn, Router } from '@angular/router';
 import { AuthService } from '../services/auth.service';
 
+/**
+ * AuthGuard
+ * ----------
+ * Vérifie que l'utilisateur est connecté
+ * et que son token JWT est encore valide.
+ */
 export const authGuard: CanActivateFn = (route, state) => {
+
+  // Injection des dépendances
   const authService = inject(AuthService);
   const router = inject(Router);
 
+  // Récupération du token JWT stocké localement
   const token = authService.getAccessToken();
+
+  // Vérification de son expiration
   const expired = authService.isTokenExpired();
 
-  // Si l'utilisateur est connecté et le token valide
+  // Si un token existe et qu'il est valide
   if (token && !expired) {
-    return true;
+    return true; // accès autorisé
   }
 
-  // Sinon, rediriger vers la page login
+  // Sinon redirection vers la page de connexion
   return router.parseUrl('/auth/login');
 };

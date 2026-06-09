@@ -50,7 +50,7 @@ namespace API.Controllers
             try
             {
                 var executionId = await _iaAgentService.RunScenarioAsync(
-                    request.ScenarioId,
+                    request.ScenarioId,    // runner un seule scenario, pas une suite complete
                     CurrentUserId,
                     request.IsHeadless,
                     ct);
@@ -126,7 +126,7 @@ namespace API.Controllers
             {
                 var executionId = await _iaAgentService.RunTestSuiteAsync(
                     request.TestSuiteId,
-                    CurrentUserId,
+                    CurrentUserId,    // runner une suite complete, pas un seule scenario
                     request.IsHeadless,
                     ct);
 

@@ -20,290 +20,350 @@ namespace Persistance.Repositories
     /// All queries are read-only (AsNoTracking) for performance.
     /// </summary>
     public class DashboardRepository : IDashboardRepository
+    // implémente IDashboardRepository — lit et agrège des données depuis plusieurs tables
+    // contrairement aux autres repos, il n'hérite pas de GenericRepository
+    // parce qu'il ne gère pas une seule table, il lit plusieurs tables en même temps
     {
-        // We inject the DbContext directly (not through GenericRepository)
-        // because we need to query multiple entity types.
         private readonly TestAutoumatisationContext _context;
+        // le contexte EF Core — donne accès à toutes les tables de la DB
 
         public DashboardRepository(TestAutoumatisationContext context)
+        // reçoit le contexte par injection de dépendance
         {
             _context = context;
         }
 
-        /// <summary>
-        /// Aggregates global platform statistics.
-        /// Counts projects, scenarios, executions, and calculates overall pass rate.
-        /// </summary>
+        // ============================================================
+        // ALIMENTE :
+        // → les 6. cartes en haut du dashboard
+        //   (Total Projects / Total Scenarios / Total Executions / Pass Rate)
+        // → le donut "Distribution" (chiffre 61 + segments bleu/rose/gris)
+        // → les alertes AI (rouge si passRate < 85%, orange si pending > 10)
+        // TRAJET : GetSummaryAsync → DashboardSummaryDto
+        //        → transformSummary()          → cartes
+        //        → getDistributionFromSummary() → donut
+        //        → generateAIAlerts()           → alertes AI
+        // ============================================================
         public async Task<DashboardSummaryDto> GetSummaryAsync(CancellationToken cancellationToken)
         {
-            // Count non-deleted projects
             var totalProjects = await _context.Projects
                 .AsNoTracking()
                 .CountAsync(p => !p.IsDeleted, cancellationToken);
+                // → carte "Total Projects" (chiffre principal)
 
-            // Count active projects (IsActive = true AND not deleted)
             var activeProjects = await _context.Projects
                 .AsNoTracking()
                 .CountAsync(p => p.IsActive && !p.IsDeleted, cancellationToken);
+                // → carte "Total Projects" (sous-titre "X active")
 
-            // Count non-deleted scenarios
             var totalScenarios = await _context.Scenarios
                 .AsNoTracking()
                 .CountAsync(s => !s.IsDeleted, cancellationToken);
+                // → carte "Total Scenarios"
 
-            // Count non-deleted test executions
             var totalExecutions = await _context.TestExecutions
                 .AsNoTracking()
                 .CountAsync(e => !e.IsDeleted, cancellationToken);
+                // → carte "Total Executions"
+                // → chiffre "61" au centre du donut
 
-            // Count pending/running executions
             var pendingExecutions = await _context.TestExecutions
                 .AsNoTracking()
                 .CountAsync(e => !e.IsDeleted &&
                     (e.Status == ExecutionStatus.Pending || e.Status == ExecutionStatus.Running),
                     cancellationToken);
+                // → carte "Pending Executions"
+                // → segment GRIS (SKIPPED) du donut
+                // → si > 10 → alerte AI orange "Pending Executions"
 
-            // Calculate overall pass rate from TestResults
-            // Pass rate = (passed tests / total tests) * 100
             var totalResults = await _context.TestResults
                 .AsNoTracking()
                 .CountAsync(r => !r.IsDeleted, cancellationToken);
+                // → dénominateur du calcul du pass rate
 
             var passedResults = await _context.TestResults
                 .AsNoTracking()
                 .CountAsync(r => !r.IsDeleted && r.Status == TestStatus.Passed, cancellationToken);
+                // → segment BLEU (PASSED) du donut
+                // → numérateur du pass rate
 
-            // Avoid division by zero: if no results, pass rate is 0
+            // totalResults - passedResults = failedResults implicite
+            // → segment ROSE (FAILED) du donut (calculé côté Angular dans getDistributionFromSummary)
+
             var overallPassRate = totalResults > 0
                 ? Math.Round((double)passedResults / totalResults * 100, 2)
                 : 0;
+                // → carte "Pass Rate" (le pourcentage affiché)
+                // → si < 85% → alerte AI rouge "Critical"
 
             return new DashboardSummaryDto
             {
-                TotalProjects = totalProjects,
-                ActiveProjects = activeProjects,
-                TotalScenarios = totalScenarios,
-                TotalExecutions = totalExecutions,
-                PendingExecutions = pendingExecutions,
-                OverallPassRate = overallPassRate
+                TotalProjects     = totalProjects,     // → carte "Total Projects"
+                ActiveProjects    = activeProjects,    // → sous-titre carte "Total Projects"
+                TotalScenarios    = totalScenarios,    // → carte "Total Scenarios"
+                TotalExecutions   = totalExecutions,   // → carte "Total Executions" + "61" donut
+                PendingExecutions = pendingExecutions, // → carte "Pending" + segment gris donut
+                OverallPassRate   = overallPassRate    // → carte "Pass Rate" + alertes AI
             };
         }
 
-        /// <summary>
-        /// Gets statistics for a single project.
-        /// Joins Project → Scenarios → TestExecutions → TestResults to compute numbers.
-        /// </summary>
+        // ============================================================
+        // ALIMENTE :
+        // → le radar "Project Comparison" (un losange coloré par projet)
+        // TRAJET : getProjectComparisonData() → GetProjectStatisticsAsync()
+        //        → ProjectComparisonChartComponent
+        // appelé 5 fois en parallèle via forkJoin (un appel par projet)
+        // ============================================================
         public async Task<ProjectStatisticsDto?> GetProjectStatisticsAsync(Guid projectId, CancellationToken cancellationToken)
         {
-            // First, check if the project exists
             var project = await _context.Projects
                 .AsNoTracking()
                 .FirstOrDefaultAsync(p => p.Id == projectId && !p.IsDeleted, cancellationToken);
+                // → vérifie que le projet existe
 
             if (project == null) return null;
+            // → ce projet n'apparaît pas dans le radar
 
-            // Count scenarios that belong to this project (server-side, no Include needed)
-            // Hierarchy: Project → Module → Feature → Scenario
             var totalScenarios = await _context.Scenarios
                 .AsNoTracking()
-                .CountAsync(s => !s.IsDeleted
-                             && s.Feature!.Module!.ProjectId == projectId,
-                    cancellationToken);
+                .CountAsync(s => !s.IsDeleted && s.Feature!.Module!.ProjectId == projectId, cancellationToken);
+                // → axe "Scenarios" du radar (sommet droit)
+                // la hiérarchie est : Project → Module → Feature → Scenario
 
-            // Server-side IQueryable for executions in this project (not yet materialized)
             var executionQuery = _context.TestExecutions
                 .AsNoTracking()
-                .Where(e => !e.IsDeleted
-                         && e.Scenario!.Feature!.Module!.ProjectId == projectId);
+                .Where(e => !e.IsDeleted && e.Scenario!.Feature!.Module!.ProjectId == projectId);
+                // prépare la requête — pas encore exécutée en DB (IQueryable)
 
             var totalExecutions = await executionQuery.CountAsync(cancellationToken);
+            // → axe "Executions" du radar (sommet bas)
 
-            // Use subquery to count test results server-side (avoids loading any entities)
             var executionIdsQuery = executionQuery.Select(e => e.Id);
+            // sous-requête SQL des IDs — utilisée dans les COUNT suivants
 
             var passedTests = await _context.TestResults
                 .AsNoTracking()
                 .CountAsync(r => !r.IsDeleted
-                             && r.Status == TestStatus.Passed
-                             && executionIdsQuery.Contains(r.ExecutionId),
-                    cancellationToken);
+                    && r.Status == TestStatus.Passed
+                    && executionIdsQuery.Contains(r.ExecutionId), cancellationToken);
+                // → calcul du passRate pour l'axe "Pass Rate" du radar
 
             var failedTests = await _context.TestResults
                 .AsNoTracking()
                 .CountAsync(r => !r.IsDeleted
-                             && r.Status == TestStatus.Failed
-                             && executionIdsQuery.Contains(r.ExecutionId),
-                    cancellationToken);
+                    && r.Status == TestStatus.Failed
+                    && executionIdsQuery.Contains(r.ExecutionId), cancellationToken);
 
             var totalTests = passedTests + failedTests;
 
-            // Calculate pass rate
             var passRate = totalTests > 0
                 ? Math.Round((double)passedTests / totalTests * 100, 2)
                 : 0;
+                // → axe "Pass Rate" du radar (sommet haut)
 
-            // Project only the columns needed for average duration and last execution date
             var executionMeta = await executionQuery
                 .Select(e => new { e.StartedAt, e.Duration })
                 .ToListAsync(cancellationToken);
+                // charge uniquement les deux colonnes nécessaires
 
             var avgExecutionTime = executionMeta
                 .Where(e => e.Duration.HasValue)
                 .Select(e => e.Duration!.Value.TotalSeconds)
                 .DefaultIfEmpty(0)
                 .Average();
+                // → axe "Speed" du radar (sommet gauche)
+                // DefaultIfEmpty(0) évite une exception si liste vide
 
             var lastExecutionDate = executionMeta
                 .OrderByDescending(e => e.StartedAt)
                 .Select(e => (DateTime?)e.StartedAt)
                 .FirstOrDefault();
+                // → tooltip au survol du radar
 
             return new ProjectStatisticsDto
             {
-                ProjectId = projectId,
-                ProjectName = project.Name,
-                TotalScenarios = totalScenarios,
-                TotalExecutions = totalExecutions,
-                PassedTests = passedTests,
-                FailedTests = failedTests,
-                PassRate = passRate,
-                AverageExecutionTime = Math.Round(avgExecutionTime, 2),
-                LastExecutionDate = lastExecutionDate
+                ProjectId            = projectId,
+                ProjectName          = project.Name,                    // → légende colorée sous le radar
+                TotalScenarios       = totalScenarios,                  // → axe "Scenarios"
+                TotalExecutions      = totalExecutions,                 // → axe "Executions"
+                PassedTests          = passedTests,
+                FailedTests          = failedTests,
+                PassRate             = passRate,                        // → axe "Pass Rate"
+                AverageExecutionTime = Math.Round(avgExecutionTime, 2), // → axe "Speed"
+                LastExecutionDate    = lastExecutionDate                // → tooltip radar
             };
         }
 
-        /// <summary>
-        /// Gets daily execution trends for a project.
-        /// Groups executions by date and counts pass/fail per day.
-        /// This data feeds into line/bar charts on the Angular dashboard.
-        /// </summary>
+        // ============================================================
+        // ALIMENTE :
+        // → graphique en barres "Test Executions" (barres vert/rouge par jour)
+        // → courbe "Pass Rate Trend" (ligne bleue + "60%" en haut à droite)
+        // → heatmap "Weekly Activity" (cases Low/Medium/High par jour)
+        // TRAJET : loadExecutionTrends() → GetExecutionTrendsAsync()
+        //        → transformTrends() → ExecutionTrendsChartComponent
+        //                            → PassRateTrendChartComponent
+        //                            → WeeklyActivityChartComponent
+        // ============================================================
         public async Task<ExecutionTrendsDto> GetExecutionTrendsAsync(Guid projectId, int days, CancellationToken cancellationToken)
         {
-            // Calculate the start date (e.g., 30 days ago)
             var startDate = DateTime.UtcNow.AddDays(-days).Date;
+            // → "Performance over last 14 days" affiché sous le titre
 
-            // Get execution IDs and dates for this project — lightweight projection, no Include
             var executionsInRange = await _context.TestExecutions
                 .AsNoTracking()
                 .Where(e => !e.IsDeleted
-                         && e.StartedAt >= startDate
-                         && e.Scenario!.Feature!.Module!.ProjectId == projectId)
+                    && e.StartedAt >= startDate
+                    && e.Scenario!.Feature!.Module!.ProjectId == projectId)
                 .Select(e => new { e.Id, Date = e.StartedAt.Date })
                 .ToListAsync(cancellationToken);
+                // → filtre selon le projet choisi dans le dropdown "PROJECT:"
+                // charge uniquement Id et Date — très léger
 
             if (!executionsInRange.Any())
             {
                 return new ExecutionTrendsDto
                 {
-                    ProjectId = projectId,
-                    Days = days,
+                    ProjectId  = projectId,
+                    Days       = days,
                     DataPoints = Enumerable.Range(0, days)
                         .Select(offset => new TrendDataPointDto
                         {
-                            Date = startDate.AddDays(offset),
+                            Date            = startDate.AddDays(offset),
                             TotalExecutions = 0,
-                            Passed = 0,
-                            Failed = 0,
-                            PassRate = 0
+                            Passed          = 0,
+                            Failed          = 0,
+                            PassRate        = 0
                         }).ToList()
                 };
+                // → barres vides Mon 18 → Sat 30 dans "Test Executions"
+                // → ligne plate à 0% Mon 18 → Sat 30 dans "Pass Rate Trend"
+                // → cases grises (Low) dans "Weekly Activity"
             }
 
             var executionIdsList = executionsInRange.Select(e => e.Id).ToList();
+            // liste des IDs pour filtrer les résultats
 
-            // Load only ExecutionId + Status (two columns) for all relevant results
             var results = await _context.TestResults
                 .AsNoTracking()
                 .Where(r => !r.IsDeleted && executionIdsList.Contains(r.ExecutionId))
                 .Select(r => new { r.ExecutionId, r.Status })
                 .ToListAsync(cancellationToken);
+                // → source des couleurs vert/rouge des barres
+                // deux colonnes seulement — très optimisé
 
-            // Group by day in memory (minimal data: only IDs, dates, statuses)
             var grouped = executionsInRange
                 .GroupBy(e => e.Date)
+                // groupe les exécutions par jour
                 .Select(group =>
                 {
                     var dayExecutionIds = group.Select(e => e.Id).ToHashSet();
-                    var dayResults = results.Where(r => dayExecutionIds.Contains(r.ExecutionId)).ToList();
+                    // IDs des exécutions de ce jour
+
+                    var dayResults      = results.Where(r => dayExecutionIds.Contains(r.ExecutionId)).ToList();
+                    // résultats qui appartiennent aux exécutions de ce jour
+
                     var passedForDay = dayResults.Count(r => r.Status == TestStatus.Passed);
+                    // → partie VERTE de la barre du jour dans "Test Executions"
+
                     var failedForDay = dayResults.Count(r => r.Status == TestStatus.Failed);
-                    var totalForDay = dayResults.Count;
+                    // → partie ROUGE de la barre du jour dans "Test Executions"
+
+                    var totalForDay  = dayResults.Count;
 
                     return new TrendDataPointDto
                     {
-                        Date = group.Key,
+                        Date            = group.Key,
+                        // → label axe X "Mon 18", "Tue 19"... dans les 3 composants
+
                         TotalExecutions = group.Count(),
-                        Passed = passedForDay,
-                        Failed = failedForDay,
-                        PassRate = totalForDay > 0
+                        // → hauteur totale de la barre (ex: 5 le Sun 31)
+                        // → intensité de la case dans "Weekly Activity" (Low/Medium/High)
+
+                        Passed          = passedForDay,
+                        // → portion verte de la barre "Test Executions"
+
+                        Failed          = failedForDay,
+                        // → portion rouge de la barre "Test Executions"
+
+                        PassRate        = totalForDay > 0
                             ? Math.Round((double)passedForDay / totalForDay * 100, 2)
                             : 0
+                        // → position du point bleu sur "Pass Rate Trend"
+                        // → le "60%" rouge en haut à droite de "Pass Rate Trend"
                     };
                 })
                 .OrderBy(dp => dp.Date)
                 .ToList();
 
-            // Fill in missing dates with zero values (so the chart has continuous data)
             var allDates = Enumerable.Range(0, days)
                 .Select(offset => startDate.AddDays(offset))
                 .ToList();
+                // → génère les 14 dates pour l'axe X des 3 composants
 
             var dataPoints = allDates.Select(date =>
             {
-                // Check if we have data for this date
                 var existing = grouped.FirstOrDefault(dp => dp.Date.Date == date.Date);
                 return existing ?? new TrendDataPointDto
                 {
-                    Date = date,
+                    Date            = date,
                     TotalExecutions = 0,
-                    Passed = 0,
-                    Failed = 0,
-                    PassRate = 0
+                    Passed          = 0,
+                    Failed          = 0,
+                    PassRate        = 0
                 };
+                // → garantit un point par jour
+                // → sans ça les jours sans données disparaissent du graphique
             }).ToList();
 
             return new ExecutionTrendsDto
             {
-                ProjectId = projectId,
-                Days = days,
-                DataPoints = dataPoints
+                ProjectId  = projectId,
+                Days       = days,       // → "Performance over last 14 days"
+                DataPoints = dataPoints  // → tous les points des 3 composants
             };
         }
 
-        /// <summary>
-        /// Gets paginated audit logs, sorted by most recent first.
-        /// Uses the PagedList helper to handle pagination metadata.
-        /// </summary>
+        // ============================================================
+        // ALIMENTE :
+        // → la section "Recent Activity" (liste des 5 dernières actions)
+        // TRAJET : getAuditLogs(1, 5) → GetAuditLogsAsync()
+        //        → transformAuditLogsToActivities() → RecentActivityComponent
+        // appelé avec page=1, pageSize=5 dans getDashboardData()
+        // ============================================================
         public async Task<PagedList<AuditLogDto>> GetAuditLogsAsync(int page, int pageSize, CancellationToken cancellationToken)
         {
-            // Count total records for pagination metadata
             var totalCount = await _context.AuditLogs
                 .AsNoTracking()
                 .CountAsync(a => !a.IsDeleted, cancellationToken);
+                // → calcule le nombre total de pages pour la pagination
 
-            // Fetch the page of audit logs, ordered by most recent first
             var logs = await _context.AuditLogs
                 .AsNoTracking()
                 .Where(a => !a.IsDeleted)
-                .OrderByDescending(a => a.Timestamp)   // Most recent first
-                .Skip((page - 1) * pageSize)            // Skip previous pages
-                .Take(pageSize)                          // Take only this page's items
-                .Select(a => new AuditLogDto             // Project directly to DTO (efficient: only selects needed columns)
+                .OrderByDescending(a => a.Timestamp)
+                // → le plus récent en premier dans "Recent Activity"
+                .Skip((page - 1) * pageSize)
+                // → saute les pages précédentes (ex: page 2, pageSize 5 → Skip(5))
+                .Take(pageSize)
+                // → prend seulement 5 logs (pageSize=5 dans getDashboardData)
+                .Select(a => new AuditLogDto
                 {
-                    Id = a.Id,
-                    UserId = a.UserId,
-                    Action = a.Action,
-                    EntityType = a.EntityType,
-                    EntityId = a.EntityId,
-                    OldValues = a.OldValues,
-                    NewValues = a.NewValues,
-                    Timestamp = a.Timestamp,
-                    IpAddress = a.IpAddress
+                    Id         = a.Id,
+                    UserId     = a.UserId,      // → nom/email dans "Recent Activity"
+                    Action     = a.Action,      // → "Created" → vert / "Deleted" → orange / "Failed" → rouge
+                    EntityType = a.EntityType,  // → "Created Project", "Deleted User"...
+                    EntityId   = a.EntityId,
+                    OldValues  = a.OldValues,
+                    NewValues  = a.NewValues,
+                    Timestamp  = a.Timestamp,   // → "2 mins ago", "1 hour ago", "3 days ago"
+                    IpAddress  = a.IpAddress    // → "192.168.1.1" sous chaque activité
                 })
+                // projette directement en DTO — charge uniquement les colonnes nécessaires
                 .ToListAsync(cancellationToken);
 
-            // Wrap in PagedList with pagination metadata
             return new PagedList<AuditLogDto>(logs, totalCount, page, pageSize);
+            // → enveloppe la liste avec les métadonnées de pagination :
+            // page courante, total de pages, hasNext, hasPrevious
         }
     }
 }

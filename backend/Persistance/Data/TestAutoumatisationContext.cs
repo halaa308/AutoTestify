@@ -37,7 +37,6 @@ namespace Persistance.Data
         }
 
         public DbSet<Test> Tests { get; set; }
-        // ✅ Critique 7 — Entités Computer Vision supprimées (code mort, aucun controller ne les exposait)
         /// <summary>
         /// Execution
         /// </summary>

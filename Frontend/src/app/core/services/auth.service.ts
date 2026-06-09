@@ -28,7 +28,6 @@ export class AuthService {
   );
   public currentUser$ = this.currentUserSubject.asObservable();
 
-  // Token refresh state — used by error.interceptor to queue concurrent 401s
   isRefreshing = false;
   refreshTokenSubject = new BehaviorSubject<string | null>(null);
 
@@ -56,7 +55,6 @@ export class AuthService {
     );
   }
 
-  // ✅ any → ChangePasswordResponse
   changePassword(
     email: string,
     currentPassword: string,
@@ -68,7 +66,6 @@ export class AuthService {
     );
   }
 
-  // ✅ any → ForgotPasswordResponse
   forgotPassword(email: string): Observable<ResponseHttp<ForgotPasswordResponse>> {
     return this.http.post<ResponseHttp<ForgotPasswordResponse>>(
       `${environment.apiUrl}/auth/forgot-password`,
@@ -76,7 +73,6 @@ export class AuthService {
     );
   }
 
-  // ✅ any → ResetPasswordResponse
   resetPassword(
     token: string,
     newPassword: string,
@@ -219,13 +215,15 @@ export class AuthService {
   }
 
   getCurrentRole(): string {
-    const role = this.getCurrentUser()?.roles?.[0] || 'Viewer';
+    const role = this.getCurrentUser()?.roles?.[0] || 'viewer';
     return String(role).toLowerCase();
   }
 
   hasRole(role: string): boolean {
     const targetRole = role.toLowerCase();
-    return !!this.getCurrentUser()?.roles?.some(userRole => userRole.toLowerCase() === targetRole);
+    return !!this.getCurrentUser()?.roles?.some(
+      userRole => userRole.toLowerCase() === targetRole
+    );
   }
 
   hasAnyRole(roles: string[]): boolean {
@@ -233,35 +231,71 @@ export class AuthService {
     return roles.some(role => this.hasRole(role));
   }
 
+  // ─── PERMISSIONS ────────────────────────────────────────────────────────────
+
+  /** Admin only — full platform administration */
   canManageUsers(): boolean {
-    return this.hasRole('Admin');
+    return this.hasRole('admin');
   }
 
+  /** Admin only — create / edit / delete projects globally */
+  canManageProjects(): boolean {
+    return this.hasRole('admin');
+  }
+
+  /** Admin + Manager can assign members to projects */
+  canAssignProjectMembers(): boolean {
+    return this.hasAnyRole(['admin', 'manager']);
+  }
+
+  /** Admin + Tester — QA Engineer is the one who creates scenarios */
   canCreateScenarios(): boolean {
-    return this.hasAnyRole(['Admin', 'Manager', 'Tester']);
+    return this.hasAnyRole(['admin', 'tester']);
   }
 
+  /** Admin + Tester — only QA Engineer launches test executions */
   canRunTests(): boolean {
-    return this.hasAnyRole(['Admin', 'Manager', 'Tester']);
+    return this.hasAnyRole(['admin', 'tester']);
   }
 
+  /** Viewer is strictly read-only */
   isProjectReadOnly(): boolean {
-    return this.hasRole('Viewer');
+    return this.hasRole('viewer');
   }
 
+  /** Admin + Tester — NLP mapping management is a QA Engineer task */
   canManageNlpMappings(): boolean {
     const user = this.getCurrentUser();
     if (!user) return false;
-    return !this.hasRole('Viewer');
+    return this.hasAnyRole(['admin', 'tester']);
   }
 
+  /** Everyone can read / parse Gherkin text */
   canParseGherkinText(): boolean {
-    return this.hasAnyRole(['Admin', 'Manager', 'Tester', 'Viewer']);
+    return this.hasAnyRole(['admin', 'manager', 'tester', 'viewer']);
   }
 
+  /** Admin only — audit logs are restricted to platform administrator */
   canViewAuditLogs(): boolean {
-    return this.hasAnyRole(['Admin']);
+    return this.hasRole('admin');
   }
+
+  /** Everyone has access to the dashboard */
+  canViewDashboard(): boolean {
+    return this.hasAnyRole(['admin', 'manager', 'tester', 'viewer']);
+  }
+
+  /** Admin + Manager + Tester can view execution results and reports */
+  canViewReports(): boolean {
+    return this.hasAnyRole(['admin', 'manager', 'tester']);
+  }
+
+  /** Admin + Tester only can export reports */
+  canExportReports(): boolean {
+    return this.hasAnyRole(['admin', 'tester']);
+  }
+
+  // ─── ERROR HELPERS ──────────────────────────────────────────────────────────
 
   extractApiErrorMessage(
     error: unknown,
@@ -306,9 +340,9 @@ export class AuthService {
   }
 
   setSessionFromOAuth(token: string, user: LoginResult['user']): void {
-  this.setToken(token);
-  this.setUserData(user);
-  this.currentUserSubject.next(user);
-  this.isAuthenticatedSubject.next(true);
-}
+    this.setToken(token);
+    this.setUserData(user);
+    this.currentUserSubject.next(user);
+    this.isAuthenticatedSubject.next(true);
+  }
 }
